@@ -1,0 +1,71 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Kindred demo — auth-service. A serverless (zip-packaged) Lambda function
+  behind its own API Gateway. Exposes its public URL as the "AuthServiceUrl"
+  CloudFormation output, which you pass manually into the backend and frontend
+  stacks.
+
+Parameters:
+  SecretKey:
+    Type: String
+    Default: "kindred-demo-secret-change-before-production-use!!"
+    Description: >
+      Shared key used to sign JWTs and derive privacy aliases. Must be identical
+      across all three services and at least 32 characters. Fine for a demo;
+      replace it before any real use.
+    MinLength: 32
+    NoEcho: true
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 512
+    Runtime: python3.14
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        KINDRED_ENV: production
+        KINDRED_SECRET_KEY: !Ref SecretKey
+        KINDRED_SEED_DEMO: "1"
+
+Resources:
+
+  AuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: kindred-auth-service
+      CodeUri: .
+      Handler: auth_service.main.handler
+      Environment:
+        Variables:
+          # SQLite on Lambda's writable ephemeral storage.
+          AUTH_DATABASE_URL: "sqlite:////tmp/auth.db"
+      Events:
+        Proxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AuthApi
+            Path: /{proxy+}
+            Method: ANY
+        Root:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AuthApi
+            Path: /
+            Method: ANY
+
+  # HTTP API with the implicit "$default" stage: served at the domain root with
+  # no stage segment in the path.
+  AuthApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+
+Outputs:
+  AuthServiceUrl:
+    Description: >
+      Public base URL for the auth service (no trailing slash). Copy this value
+      verbatim into the backend and frontend stacks' AuthServiceUrl parameter.
+    Value: !Sub "https://${AuthApi}.execute-api.${AWS::Region}.amazonaws.com"
