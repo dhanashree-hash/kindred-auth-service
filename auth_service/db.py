@@ -1,6 +1,11 @@
+import logging
+
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+
+logger = logging.getLogger("auth_service.db")
 
 
 class Base(DeclarativeBase):
@@ -9,7 +14,8 @@ class Base(DeclarativeBase):
 
 def make_engine(url: str) -> Engine:
     kwargs = {"connect_args": {"check_same_thread": False}} if url.startswith("sqlite") else {}
-    engine = create_engine(url, **kwargs)
+    # hide_parameters keeps bound values (emails, hashes) out of logged SQL errors.
+    engine = create_engine(url, hide_parameters=True, **kwargs)
     if url.startswith("sqlite"):
 
         @event.listens_for(engine, "connect")
@@ -27,10 +33,16 @@ def ensure_columns(engine: Engine) -> None:
     if "users" in inspect(engine).get_table_names():
         have = {c["name"] for c in inspect(engine).get_columns("users")}
         if "session_version" not in have:
-            with engine.begin() as conn:
-                conn.execute(
-                    text("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0")
-                )
+            logger.info("Schema migration: adding users.session_version column")
+            try:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0")
+                    )
+            except Exception:
+                logger.exception("Schema migration failed: users.session_version")
+                raise
+            logger.info("Schema migration complete: users.session_version")
 
 
 def make_sessionmaker(engine: Engine) -> sessionmaker:

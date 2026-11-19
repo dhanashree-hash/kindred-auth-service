@@ -12,14 +12,17 @@ Routes:
 
 from __future__ import annotations
 
+import logging
 import re
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session as DbSession
 
 from ..deps import get_db
+from ..logging_config import mask_email
 from ..models import User
 from ..schemas import (
     DemoLoginRequest,
@@ -45,8 +48,19 @@ from ..security import (
 from .. import config
 
 router = APIRouter(prefix="/auth")
+logger = logging.getLogger("auth_service.auth")
 
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _commit(db: DbSession, action: str) -> None:
+    """Commit, logging and rolling back on database failure."""
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Database commit failed during %s", action)
+        raise
 
 
 def _token_pair(user: User) -> TokenResponse:
@@ -75,6 +89,7 @@ def register(body: RegisterRequest, db: DbSession = Depends(get_db)):
     display_name = " ".join(body.display_name.split())
 
     if db.scalar(select(User.id).where(User.email == email)):
+        logger.warning("Register rejected: email already registered email=%s", mask_email(email))
         raise HTTPException(status_code=409, detail="Email already registered.")
 
     # Filter interests to only mediums that actually exist in the backend.
@@ -87,7 +102,8 @@ def register(body: RegisterRequest, db: DbSession = Depends(get_db)):
         interests=body.interests,
     )
     db.add(user)
-    db.commit()
+    _commit(db, "register")
+    logger.info("Register succeeded user_id=%s email=%s", user.id, mask_email(email))
     return _token_pair(user)
 
 
@@ -97,7 +113,12 @@ def login(body: LoginRequest, db: DbSession = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == email))
     valid = verify_password(body.password, user.password_hash if user else DUMMY_HASH)
     if not (user and valid):
+        logger.warning(
+            "Login failed: %s email=%s",
+            "invalid password" if user else "unknown email", mask_email(email),
+        )
         raise HTTPException(status_code=401, detail="Invalid email or password.")
+    logger.info("Login succeeded user_id=%s", user.id)
     return _token_pair(user)
 
 
@@ -109,6 +130,7 @@ def demo_personas():
     label for each seeded persona.
     """
     from ..seed_users import DEMO_PERSONAS
+    logger.info("Listing demo personas count=%d", len(DEMO_PERSONAS))
     return DEMO_PERSONAS
 
 
@@ -124,11 +146,14 @@ def demo_login(body: DemoLoginRequest, db: DbSession = Depends(get_db)):
     allowed = {email for email, *_ in DEMO_USERS}
     email = body.email.strip().lower()
     if email not in allowed:
+        logger.warning("Demo login rejected: not a demo account email=%s", mask_email(email))
         raise HTTPException(status_code=403, detail="Not a demo account.")
 
     user = db.scalar(select(User).where(User.email == email))
     if user is None:
+        logger.error("Demo login failed: demo account not seeded email=%s", mask_email(email))
         raise HTTPException(status_code=404, detail="Demo account not seeded.")
+    logger.info("Demo login succeeded user_id=%s", user.id)
     return _token_pair(user)
 
 
@@ -137,15 +162,19 @@ def refresh(body: RefreshRequest, db: DbSession = Depends(get_db)):
     try:
         claims = decode_token(body.refresh_token)
     except jwt.PyJWTError as exc:
+        logger.warning("Refresh failed: invalid or expired token (%s)", type(exc).__name__)
         raise HTTPException(status_code=401, detail="Invalid or expired refresh token.") from exc
 
     if claims.get("type") != "refresh":
+        logger.warning("Refresh failed: token type=%s is not refresh", claims.get("type"))
         raise HTTPException(status_code=401, detail="Not a refresh token.")
 
     user = db.get(User, int(claims["sub"]))
     if user is None or user.session_version != claims.get("sv"):
+        logger.warning("Refresh failed: session revoked or user missing sub=%s", claims.get("sub"))
         raise HTTPException(status_code=401, detail="Session has been revoked.")
 
+    logger.info("Refresh succeeded user_id=%s", user.id)
     return _token_pair(user)
 
 
@@ -159,15 +188,20 @@ def verify(body: VerifyRequest, db: DbSession = Depends(get_db)):
     try:
         claims = decode_token(body.token)
     except jwt.PyJWTError as exc:
+        logger.warning("Verify failed: invalid or expired token (%s)", type(exc).__name__)
         raise HTTPException(status_code=401, detail="Invalid or expired token.") from exc
 
     if claims.get("type") != "access":
+        logger.warning("Verify failed: token type=%s is not access", claims.get("type"))
         raise HTTPException(status_code=401, detail="Not an access token.")
 
     user = db.get(User, int(claims["sub"]))
     if user is None or user.session_version != claims.get("sv"):
+        logger.warning("Verify failed: session revoked or user missing sub=%s", claims.get("sub"))
         raise HTTPException(status_code=401, detail="Session has been revoked.")
 
+    # Called on every protected request, so success is DEBUG to limit noise.
+    logger.debug("Verify succeeded user_id=%s", user.id)
     return _user_claims(user)
 
 
@@ -176,16 +210,20 @@ def revoke(body: RevokeRequest, db: DbSession = Depends(get_db)):
     """Bump session_version to invalidate all outstanding tokens for the user."""
     user = db.get(User, body.user_id)
     if user is None:
+        logger.warning("Revoke failed: user not found user_id=%s", body.user_id)
         raise HTTPException(status_code=404, detail="User not found.")
     user.session_version += 1
-    db.commit()
+    _commit(db, "revoke")
+    logger.info("Revoke succeeded user_id=%s new_session_version=%s", user.id, user.session_version)
 
 
 @router.get("/profile/{user_id}", response_model=ProfileResponse)
 def get_profile(user_id: int, db: DbSession = Depends(get_db)):
     user = db.get(User, user_id)
     if user is None:
+        logger.warning("Get profile failed: user not found user_id=%s", user_id)
         raise HTTPException(status_code=404, detail="User not found.")
+    logger.info("Get profile succeeded user_id=%s", user_id)
     return ProfileResponse(
         user_id=user.id,
         email=user.email,
@@ -201,13 +239,15 @@ def get_profile(user_id: int, db: DbSession = Depends(get_db)):
 def update_profile(user_id: int, body: UpdateProfileRequest, db: DbSession = Depends(get_db)):
     user = db.get(User, user_id)
     if user is None:
+        logger.warning("Update profile failed: user not found user_id=%s", user_id)
         raise HTTPException(status_code=404, detail="User not found.")
     user.display_name = " ".join(body.display_name.split())
     user.photo_url = body.photo_url.strip()
     user.location = body.location.strip()
     user.bio = body.bio.strip()
     user.interests = body.interests
-    db.commit()
+    _commit(db, "update_profile")
+    logger.info("Update profile succeeded user_id=%s", user_id)
     return ProfileResponse(
         user_id=user.id,
         email=user.email,
@@ -228,6 +268,7 @@ def list_users(db: DbSession = Depends(get_db)):
     """
     from sqlalchemy import select as sa_select
     users = db.scalars(sa_select(User)).all()
+    logger.info("Listing users count=%d", len(users))
     return [
         UserListItem(
             user_id=u.id, email=u.email, display_name=u.display_name,

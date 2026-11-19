@@ -13,6 +13,8 @@ Seeding is idempotent: if any user already exists, nothing is inserted.
 
 from __future__ import annotations
 
+import logging
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
 
@@ -21,6 +23,8 @@ from .security import hash_password
 
 # All demo accounts share this password, but the demo-login flow doesn't require
 # it — it's only here so the accounts are also usable via the normal login form.
+logger = logging.getLogger("auth_service.seed")
+
 DEMO_PASSWORD = "kindred-demo"
 
 # (email, display name, location, interests, bio)
@@ -52,7 +56,15 @@ def seed_users(db: DbSession) -> dict[str, int]:
                  location=loc, interests=interests, bio=bio)
             for email, name, loc, interests, bio in DEMO_USERS
         )
-        db.commit()
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("Seeding demo users failed")
+            raise
+        logger.info("Seeded demo users count=%d", len(DEMO_USERS))
+    else:
+        logger.info("Seeding skipped: users already exist")
 
     rows = db.execute(
         select(User.email, User.id).where(

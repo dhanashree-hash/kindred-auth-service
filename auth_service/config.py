@@ -12,6 +12,8 @@ DATABASE_URL = os.getenv("AUTH_DATABASE_URL", f"sqlite:///{BASE_DIR / 'auth.db'}
 # production; override with KINDRED_SEED_DEMO=1 to enable it in a demo deploy.
 SEED_DEMO = os.getenv("KINDRED_SEED_DEMO", "1" if ENV != "production" else "0") == "1"
 
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+
 MIN_SECRET_LENGTH = 32
 
 # Access tokens are short-lived; refresh tokens last longer and can be revoked

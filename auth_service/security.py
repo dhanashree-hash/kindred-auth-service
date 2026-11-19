@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 
 import jwt
 
 from . import config
+
+logger = logging.getLogger("auth_service.security")
 
 _N, _R, _P = 2**14, 8, 1
 
@@ -24,12 +27,14 @@ def verify_password(password: str, stored: str) -> bool:
     try:
         scheme, n, r, p, salt, digest = stored.split("$")
         if scheme != "scrypt":
+            logger.error("Password verify failed: unsupported hash scheme=%s", scheme)
             return False
         candidate = hashlib.scrypt(
             password.encode(), salt=bytes.fromhex(salt), n=int(n), r=int(r), p=int(p)
         )
         return hmac.compare_digest(candidate, bytes.fromhex(digest))
     except (ValueError, TypeError):
+        logger.error("Password verify failed: stored hash is malformed")
         return False
 
 
