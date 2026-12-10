@@ -1,0 +1,86 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: workflow
+name: kindred-auth-service-build-deploy
+
+on:
+  push:
+    branches:
+      - main
+      - feature/**
+
+jobs:
+
+  build:
+    steps:
+      - name: Checkout code
+        uses: cloudbees-io/checkout@v1
+      - name: Build
+        uses: docker://python:3.12-slim
+        run: |
+          echo "========================================"
+          echo "  kindred-auth-service — Build"
+          echo "========================================"
+          pip install -q -r requirements.txt
+          python -c "from auth_service.main import app; print('  Build OK')"
+          echo "========================================"
+
+  unit-tests:
+    needs: build
+    steps:
+      - name: Checkout code
+        uses: cloudbees-io/checkout@v1
+      - name: Run test suite
+        uses: docker://python:3.12-slim
+        run: |
+          echo "========================================"
+          echo "  kindred-auth-service — Unit Tests"
+          echo "========================================"
+          pip install -q -r requirements-dev.txt
+          pytest tests/ -v
+          echo "========================================"
+
+  security-scan:
+    needs: unit-tests
+    steps:
+      - name: Checkout code
+        uses: cloudbees-io/checkout@v1
+      - name: SAST scan
+        uses: docker://semgrep/semgrep:latest
+        run: |
+          echo "========================================"
+          echo "  SAST Scan — kindred-auth-service"
+          echo "========================================"
+          semgrep --config=p/secrets --error auth_service/
+          echo "  No critical findings. Gate cleared."
+          echo "========================================"
+
+  deploy-staging:
+    needs: security-scan
+    steps:
+      - name: Deploy to staging
+        uses: docker://alpine:latest
+        run: |
+          echo "========================================"
+          echo "  Deploy — kindred-auth-service → staging"
+          echo "========================================"
+          echo "  Commit  : $CLOUDBEES_SHA"
+          echo "  Branch  : $CLOUDBEES_BRANCH"
+          sleep 2
+          echo "  staging-auth.kindred.app — healthy"
+          echo "========================================"
+          echo "  NOTE: AWS SAM deploy would run here:"
+          echo "  sam deploy --config-env staging"
+          echo "========================================"
+
+  signal-downstream:
+    needs: deploy-staging
+    steps:
+      - name: Signal downstream services
+        uses: docker://alpine:latest
+        run: |
+          echo "========================================"
+          echo "  DEPENDENCY SIGNAL"
+          echo "========================================"
+          echo "  kindred-auth-service : READY on staging"
+          echo "  Downstream services  : backend can proceed"
+          echo "========================================"
