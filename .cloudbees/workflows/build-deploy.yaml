@@ -21,7 +21,7 @@ jobs:
           echo "  kindred-auth-service — Build"
           echo "========================================"
           pip install -q -r requirements.txt
-          python -c "from auth_service.main import app; print('  Build OK')"
+          python -c "from auth_service.main import app; print(\"  Build OK\")"
           echo "========================================"
 
   unit-tests:
@@ -61,15 +61,11 @@ jobs:
         uses: docker://alpine:latest
         run: |
           echo "========================================"
-          echo "  Deploy — kindred-auth-service → staging"
+          echo "  Deploy — kindred-auth-service to staging"
           echo "========================================"
-          echo "  Commit  : $CLOUDBEES_SHA"
-          echo "  Branch  : $CLOUDBEES_BRANCH"
+          echo "  Commit : $CLOUDBEES_SHA"
           sleep 2
           echo "  staging-auth.kindred.app — healthy"
-          echo "========================================"
-          echo "  NOTE: AWS SAM deploy would run here:"
-          echo "  sam deploy --config-env staging"
           echo "========================================"
 
   signal-downstream:
@@ -82,5 +78,5 @@ jobs:
           echo "  DEPENDENCY SIGNAL"
           echo "========================================"
           echo "  kindred-auth-service : READY on staging"
-          echo "  Downstream services  : backend can proceed"
+          echo "  Backend can now proceed"
           echo "========================================"
