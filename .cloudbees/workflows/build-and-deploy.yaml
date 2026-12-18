@@ -70,22 +70,22 @@ jobs:
         run: |
           semgrep --config=p/secrets --error auth_service/
 
-    publish-artifact:
-      needs: security-scan
-      steps:
-        - name: Publishing the artifact
-          uses: docker://alpine:latest
-          run: |
-            echo "Publishing kindred-auth-service to the artifact repository"
-            sleep 2
-            echo "Published successfully"
+  publish-artifact:
+    needs: security-scan
+    steps:
+      - name: Publishing the artifact
+        uses: docker://alpine:latest
+        run: |
+          echo "Publishing kindred-auth-service to the artifact repository"
+          sleep 2
+          echo "Published successfully"
 
-    signal-downstream:
-      needs: publish-artifact
-      steps:
-        - name: Signal downstream services
-          uses: docker://alpine:latest
-          run: |
-            echo "kindred-auth-service : Artifact published"
-            echo "Backend can now proceed"
+  signal-downstream:
+    needs: publish-artifact
+    steps:
+      - name: Signal downstream services
+        uses: docker://alpine:latest
+        run: |
+          echo "kindred-auth-service : Artifact published"
+          echo "Backend can now proceed"
 
